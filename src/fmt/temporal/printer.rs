@@ -78,7 +78,7 @@ const REASONABLE_PIECES_LEN: usize = 73;
 /// where "max" is not a strict upper bound but an expected upper bound based
 /// on common or "reasonable" values. For example, a valid POSIX time zone
 /// string can have 30 byte abbreviations for both standard and daylight saving
-/// time. If that happens, we'll just
+/// time.
 const REASONABLE_TIME_ZONE_LEN: usize = 32;
 
 /// Defines the "maximum" possible length (in bytes) of a POSIX time zone

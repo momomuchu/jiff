@@ -220,13 +220,12 @@ impl PosixTimeZone<Abbreviation> {
     #[cfg(feature = "alloc")]
     pub(crate) fn parse_prefix<'b, B: AsRef<[u8]> + ?Sized + 'b>(
         bytes: &'b B,
-    ) -> Result<(PosixTimeZoneOwned, &'b [u8]), Error> {
+    ) -> Result<(PosixTimeZoneOwned, usize), Error> {
         let bytes = bytes.as_ref();
-        let (inner, remaining) =
-            shared::PosixTimeZone::parse_prefix(bytes.as_ref())
-                .map_err(Error::posix_tz)
-                .context(E::InvalidPosixTz)?;
-        Ok((PosixTimeZone { inner }, remaining))
+        let (inner, len) = shared::PosixTimeZone::parse_prefix(bytes.as_ref())
+            .map_err(Error::posix_tz)
+            .context(E::InvalidPosixTz)?;
+        Ok((PosixTimeZone { inner }, len))
     }
 
     /// Converts from the shared-but-internal API for use in proc macros.
@@ -268,9 +267,7 @@ impl<ABBREV: AsRef<str> + Debug> PosixTimeZone<ABBREV> {
     /// But that API may be more expensive to use, so only use it if you need
     /// the additional data.
     pub(crate) fn to_offset(&self, timestamp: Timestamp) -> Offset {
-        Offset::from_ioffset_const(
-            self.inner.to_offset(timestamp.to_itimestamp_const()),
-        )
+        Offset::from_jcore(self.inner.to_offset(timestamp.to_jcore()))
     }
 
     /// Returns the appropriate time zone offset to use for the given
@@ -283,9 +280,9 @@ impl<ABBREV: AsRef<str> + Debug> PosixTimeZone<ABBREV> {
         &self,
         timestamp: Timestamp,
     ) -> TimeZoneOffsetInfo<'_> {
-        let (ioff, abbrev, is_dst) =
-            self.inner.to_offset_info(timestamp.to_itimestamp_const());
-        let offset = Offset::from_ioffset_const(ioff);
+        let (offset, abbrev, is_dst) =
+            self.inner.to_offset_info(timestamp.to_jcore());
+        let offset = Offset::from_jcore(offset);
         let abbreviation = TimeZoneAbbreviation::Borrowed(abbrev);
         TimeZoneOffsetInfo { offset, dst: Dst::from(is_dst), abbreviation }
     }
@@ -302,8 +299,8 @@ impl<ABBREV: AsRef<str> + Debug> PosixTimeZone<ABBREV> {
     /// repeated) or as a "gap" (when a particular wall clock time is skipped
     /// entirely).
     pub(crate) fn to_ambiguous_kind(&self, dt: DateTime) -> AmbiguousOffset {
-        let iamoff = self.inner.to_ambiguous_kind(dt.to_idatetime_const());
-        AmbiguousOffset::from_iambiguous_offset_const(iamoff)
+        let iamoff = self.inner.to_ambiguous_kind(dt.to_jcore());
+        AmbiguousOffset::from_jcore(iamoff)
     }
 
     /// Returns the timestamp of the most recent time zone transition prior
@@ -312,10 +309,10 @@ impl<ABBREV: AsRef<str> + Debug> PosixTimeZone<ABBREV> {
         &'t self,
         timestamp: Timestamp,
     ) -> Option<TimeZoneTransition<'t>> {
-        let (its, ioff, abbrev, is_dst) =
-            self.inner.previous_transition(timestamp.to_itimestamp_const())?;
-        let timestamp = Timestamp::from_itimestamp_const(its);
-        let offset = Offset::from_ioffset_const(ioff);
+        let (prev, offset, abbrev, is_dst) =
+            self.inner.previous_transition(timestamp.to_jcore())?;
+        let timestamp = Timestamp::from_jcore(prev);
+        let offset = Offset::from_jcore(offset);
         let dst = Dst::from(is_dst);
         Some(TimeZoneTransition { timestamp, offset, abbrev, dst })
     }
@@ -326,10 +323,10 @@ impl<ABBREV: AsRef<str> + Debug> PosixTimeZone<ABBREV> {
         &'t self,
         timestamp: Timestamp,
     ) -> Option<TimeZoneTransition<'t>> {
-        let (its, ioff, abbrev, is_dst) =
-            self.inner.next_transition(timestamp.to_itimestamp_const())?;
-        let timestamp = Timestamp::from_itimestamp_const(its);
-        let offset = Offset::from_ioffset_const(ioff);
+        let (next, offset, abbrev, is_dst) =
+            self.inner.next_transition(timestamp.to_jcore())?;
+        let timestamp = Timestamp::from_jcore(next);
+        let offset = Offset::from_jcore(offset);
         let dst = Dst::from(is_dst);
         Some(TimeZoneTransition { timestamp, offset, abbrev, dst })
     }
@@ -373,5 +370,67 @@ mod tests {
         // We require implementation strings to be UTF-8, because we're
         // sensible.
         assert!(PosixTzEnv::parse(b":EST5\xFFEDT").is_err());
+    }
+
+    /// Assert that converting the TZ back to a string matches what we got. In
+    /// the original version of the POSIX TZ parser, we were very meticulous
+    /// about capturing the exact AST of the time zone. But I've since
+    /// simplified the data structure considerably such that it is lossy in
+    /// terms of what was actually parsed (but of course, not lossy in terms of
+    /// the semantic meaning of the time zone).
+    ///
+    /// So to account for this, we serialize to a string and then parse it
+    /// back. We should get what we started with.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn roundtrips() {
+        fn assert_roundtrip(tz: &str) {
+            use alloc::string::String;
+
+            use shared::PosixTimeZone;
+
+            use super::super::super::util::array_str::Abbreviation;
+
+            fn to_string(tz: &PosixTimeZone<Abbreviation>) -> String {
+                let mut buf = String::new();
+                crate::fmt::temporal::DateTimePrinter::new()
+                    .print_posix_time_zone(&tz, &mut buf)
+                    .unwrap();
+                buf
+            }
+
+            let tz = PosixTimeZone::parse(tz.as_bytes()).unwrap();
+            let reparsed =
+                PosixTimeZone::parse(to_string(&tz).as_bytes()).unwrap();
+            assert_eq!(tz, reparsed);
+            assert_eq!(to_string(&tz), to_string(&reparsed));
+        }
+
+        let cases = [
+            "WART4WARST,J1/-3,J365/20",
+            "WART4WARST,J1/-4,J365/21",
+            "EST5EDT,M3.2.0,M11.1.0",
+            "XXX-2<+01>-1,0/0,J365/23",
+            "EST24EDT,J1,J365",
+            "EST-24EDT,J1,J365",
+            "EST5EDT,J1,J365/5:12:34",
+            "EST+5EDT,M3.2.0/2,M11.1.0/2",
+            "EST+5EDT,M1.1.1,M12.5.2",
+            "EST5EDT,0/0,J365/25",
+            "XXX3EDT4,0/0,J365/23",
+            "XXX3EDT4,0/0,365",
+            "XXX3EDT4,J1/-167:59:59,J365/167:59:59",
+            "EST5EDT,J1,J365/5:12:34",
+            "EST+5EDT,M3.2.0/2,M11.1.0/2",
+            "EST+5EDT,J60,J365",
+            "EST+5EDT,59,365",
+            "EST+5EDT,M1.1.1,M12.5.2",
+            "EST5EDT,J1,J365/5:12:34",
+            "EST5EDT,J1/23:59:59,J365/24:00:00",
+            "EST5EDT,J1/-1,J365/167:00:00",
+        ];
+        for tz in cases {
+            assert_roundtrip(tz);
+        }
     }
 }

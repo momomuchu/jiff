@@ -84,19 +84,6 @@ impl<const N: usize> ArrayStr<N> {
     }
 }
 
-/// Easy construction of `ArrayStr` from `&'static str`.
-///
-/// We specifically limit to `&'static str` to approximate string literals.
-/// This prevents most cases of accidentally creating a non-string literal
-/// that panics if the string is too big.
-///
-/// This impl primarily exists to make writing tests more convenient.
-impl<const N: usize> From<&'static str> for ArrayStr<N> {
-    fn from(s: &'static str) -> ArrayStr<N> {
-        ArrayStr::new(s).unwrap()
-    }
-}
-
 impl<const N: usize> PartialEq<str> for ArrayStr<N> {
     fn eq(&self, rhs: &str) -> bool {
         self.as_str() == rhs
